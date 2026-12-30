@@ -61,8 +61,9 @@ I built this in June 2026 as a private project. Before publishing it I wrote the
 | Two suppliers using the same invoice number | The second one could not be processed |
 | The audit worker also picked up payment requests | They could be marked as sent without being sent |
 | Several requests sent in one run | Only the first was marked as sent |
+| A fresh start installed the rules in the wrong database | The process could not run on a new machine |
 
-All are fixed here. All but the last have a test.
+All are fixed here. The first four have their own tests, and the last is covered by a full run on every change.
 
 ## Limits
 
