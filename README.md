@@ -35,7 +35,7 @@ To run the whole process with PostgreSQL, n8n and a mock supplier, you need Dock
 bash scripts/demo.sh
 ```
 
-It ends with one order, one payment and nothing held. n8n then runs at <http://localhost:5679>.
+It ends with one order, one payment and nothing held. n8n then runs at <http://localhost:5679>. The demo runs six of the seven workflows. The dashboard answers a web request, so you activate it in n8n first; the automated run does not cover it.
 
 ## How it is built
 
