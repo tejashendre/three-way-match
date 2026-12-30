@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-n8n() { docker compose exec -T -e N8N_RUNNERS_MODE=internal -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n "$@"; }
+n8n() { timeout 90 docker compose exec -T -e N8N_RUNNERS_MODE=internal -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n "$@"; }
 id() { sed -n 's/^  "id": "\(.*\)",$/\1/p' "n8n/workflows/$1.json" | head -1; }
 
 docker compose up -d
