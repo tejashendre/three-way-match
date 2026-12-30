@@ -1,0 +1,171 @@
+{
+  "id": "07ef59d2-c160-4c1b-9f25-7dcc6a180d6f",
+  "name": "1 Procurement",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "6e7d3e0a-b48a-4567-b0c3-3263b540e1a0",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        220,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);\n  const suffix = Math.random().toString(36).slice(2, 10);\n  const runKey = `procurement-outbox-${stamp}-${suffix}`;\n\n  const payload = {\n    workflow_id: $workflow.id,\n    workflow_name: $workflow.name,\n    execution_id: $execution.id ?? null,\n    source: 'n8n-phase6-procurement-agent-outbox-first',\n    generated_at: new Date().toISOString(),\n    policy: {\n      reorder_basis: 'target_stock_minus_current_stock_and_open_po_quantity',\n      grouping: 'one_purchase_order_per_vendor',\n      dispatch: 'durable-http-outbox'\n    }\n  };\n\n  console.log('[ProcurementOutboxFirst] prepared run context', { runKey });\n  return [{ json: { run_key: runKey, agent_payload: payload } }];\n} catch (error) {\n  console.error('[ProcurementOutboxFirst] failed to prepare run context', error);\n  throw error;\n}"
+      },
+      "id": "9e2c1bcb-d04f-4714-b240-874e445344e3",
+      "name": "Prepare Run Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT supply_chain.create_procurement_purchase_orders($1, $2::jsonb) AS procurement_result;",
+        "options": {
+          "queryReplacement": "={{ [ $json.run_key, JSON.stringify($json.agent_payload) ] }}"
+        }
+      },
+      "id": "488922e9-7d14-423c-aa2b-e56cb277bb60",
+      "name": "Create Procurement PO",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        820,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const raw = $input.first()?.json?.procurement_result;\n  const result = typeof raw === 'string' ? JSON.parse(raw) : raw;\n  if (!result || typeof result !== 'object') {\n    throw new Error('Missing procurement_result from PostgreSQL');\n  }\n\n  const purchaseOrders = Array.isArray(result.purchase_orders) ? result.purchase_orders : [];\n  console.log('[ProcurementOutboxFirst] purchase order result', {\n    runKey: result.run_key,\n    status: result.status,\n    purchaseOrderCount: purchaseOrders.length\n  });\n\n  if (purchaseOrders.length === 0) {\n    return [];\n  }\n\n  return purchaseOrders.map((po) => ({\n    json: {\n      run_key: result.run_key,\n      purchase_order_id: po.purchase_order_id,\n      po_number: po.po_number\n    }\n  }));\n} catch (error) {\n  console.error('[ProcurementOutboxFirst] failed to prepare outbox enqueue items', error);\n  throw error;\n}"
+      },
+      "id": "b44923bd-e612-4982-83df-cbc6c79ca8f0",
+      "name": "Prepare Dispatch Enqueue Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT supply_chain.enqueue_purchase_order_dispatch($1::uuid, $2) AS enqueue_result;",
+        "options": {
+          "queryReplacement": "={{ [ $json.purchase_order_id, $json.run_key ] }}"
+        }
+      },
+      "id": "7d156e1c-5e8e-48e4-adc7-30affebf5f44",
+      "name": "Enqueue Vendor Dispatch",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1420,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const results = $input.all().map((item) => {\n    const raw = item.json.enqueue_result;\n    return typeof raw === 'string' ? JSON.parse(raw) : raw;\n  });\n  console.log('[ProcurementOutboxFirst] enqueued vendor dispatch work', { count: results.length, results });\n  return results.map((result) => ({ json: result }));\n} catch (error) {\n  console.error('[ProcurementOutboxFirst] failed after enqueue', error);\n  throw error;\n}"
+      },
+      "id": "92eb5d87-0fe6-49cf-9ffb-bbe618ce26c7",
+      "name": "Log Enqueue Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1720,
+        320
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepare Run Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Run Context": {
+      "main": [
+        [
+          {
+            "node": "Create Procurement PO",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Procurement PO": {
+      "main": [
+        [
+          {
+            "node": "Prepare Dispatch Enqueue Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Dispatch Enqueue Items": {
+      "main": [
+        [
+          {
+            "node": "Enqueue Vendor Dispatch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enqueue Vendor Dispatch": {
+      "main": [
+        [
+          {
+            "node": "Log Enqueue Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "42b57b84-2ae8-4f99-89e2-05e6eb823d11",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

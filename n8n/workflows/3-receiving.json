@@ -1,0 +1,145 @@
+{
+  "id": "5f415e89-54f5-4a1e-9826-f61840f8e7f1",
+  "name": "3 Receiving",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "79c8a66f-f16d-4ed3-aed1-04d07386fd4a",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "WITH selected_po AS (\n    SELECT po.id, po.po_number\n    FROM supply_chain.purchase_orders po\n    WHERE po.status IN ('PENDING_DELIVERY', 'PARTIALLY_RECEIVED')\n    ORDER BY po.created_at DESC\n    LIMIT 1\n)\nSELECT jsonb_build_object(\n    'po_number', selected_po.po_number,\n    'delivery_reference', 'DEL-' || selected_po.po_number || '-' || to_char(clock_timestamp(), 'YYYYMMDDHH24MISS'),\n    'received_by', 'receiving-agent',\n    'received_at', clock_timestamp(),\n    'items', (\n        SELECT jsonb_agg(\n            jsonb_build_object(\n                'line_number', pli.line_number,\n                'sku', pli.sku_snapshot,\n                'quantity_delivered', pli.quantity_ordered - pli.quantity_received,\n                'quantity_accepted', pli.quantity_ordered - pli.quantity_received,\n                'quantity_rejected', 0,\n                'condition_code', 'OK'\n            )\n            ORDER BY pli.line_number\n        )\n        FROM supply_chain.po_line_items pli\n        WHERE pli.purchase_order_id = selected_po.id\n          AND pli.quantity_ordered > pli.quantity_received\n    )\n) AS delivery_payload\nFROM selected_po;",
+        "options": {}
+      },
+      "id": "fbdfd498-ed99-45e9-8f82-02549e6ca3d9",
+      "name": "Build Delivery Payload",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        520,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const payload = $input.first()?.json?.delivery_payload;\n\n  if (!payload) {\n    console.log('[ReceivingAgent] no pending PO found for delivery simulation');\n    return [];\n  }\n\n  const delivery = typeof payload === 'string' ? JSON.parse(payload) : payload;\n  if (!delivery.po_number || !delivery.delivery_reference || !Array.isArray(delivery.items) || delivery.items.length === 0) {\n    throw new Error(`Invalid delivery payload: ${JSON.stringify(delivery)}`);\n  }\n\n  console.log('[ReceivingAgent] prepared delivery payload', {\n    poNumber: delivery.po_number,\n    deliveryReference: delivery.delivery_reference,\n    itemCount: delivery.items.length\n  });\n\n  return [{ json: { delivery_payload: delivery } }];\n} catch (error) {\n  console.error('[ReceivingAgent] failed to validate delivery payload', error);\n  throw error;\n}"
+      },
+      "id": "f96329e0-d3b2-4f71-b83c-acdcd68764bf",
+      "name": "Validate Delivery Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT supply_chain.process_delivery_payload($1::jsonb) AS receiving_result;",
+        "options": {
+          "queryReplacement": "={{ [ JSON.stringify($json.delivery_payload) ] }}"
+        }
+      },
+      "id": "47c424a2-b62d-4cf0-bf76-71c430a9b8a5",
+      "name": "Apply Delivery",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1120,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const raw = $input.first()?.json?.receiving_result;\n  const result = typeof raw === 'string' ? JSON.parse(raw) : raw;\n\n  if (!result || typeof result !== 'object') {\n    throw new Error('Missing receiving_result from PostgreSQL');\n  }\n\n  console.log('[ReceivingAgent] delivery result', {\n    status: result.status,\n    poNumber: result.po_number,\n    poStatus: result.po_status,\n    deliveryReference: result.delivery_reference,\n    receivingLogId: result.receiving_log_id\n  });\n\n  return [{ json: result }];\n} catch (error) {\n  console.error('[ReceivingAgent] failed after applying delivery', error);\n  throw error;\n}"
+      },
+      "id": "d2d70cd3-f841-4929-ba1a-98600cb004bd",
+      "name": "Log Receiving Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        320
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build Delivery Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Delivery Payload": {
+      "main": [
+        [
+          {
+            "node": "Validate Delivery Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Delivery Payload": {
+      "main": [
+        [
+          {
+            "node": "Apply Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Delivery": {
+      "main": [
+        [
+          {
+            "node": "Log Receiving Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "f9dc40a2-9d83-4f41-b90b-5998e253b4dc",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

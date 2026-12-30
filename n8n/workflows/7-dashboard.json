@@ -1,0 +1,94 @@
+{
+  "id": "9f0e6d6b-d967-424d-b5e4-199958e4cb9a",
+  "name": "7 Dashboard",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "mvp-dashboard",
+        "responseMode": "lastNode",
+        "responseData": "firstEntryJson",
+        "options": {
+          "responseContentType": "application/json"
+        }
+      },
+      "id": "15b05c72-4f97-4b6e-a369-bcf4ceab1266",
+      "name": "GET MVP Dashboard",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        220,
+        320
+      ],
+      "webhookId": "project1-mvp-dashboard"
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT supply_chain.get_mvp_dashboard_report() AS dashboard_report;",
+        "options": {}
+      },
+      "id": "569cd775-dc52-4bdf-943f-48d13d39fbe0",
+      "name": "Load MVP Report",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        520,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const raw = $input.first()?.json?.dashboard_report;\n  const report = typeof raw === 'string' ? JSON.parse(raw) : raw;\n\n  if (!report || typeof report !== 'object') {\n    throw new Error('Missing dashboard_report from PostgreSQL');\n  }\n\n  const response = {\n    project: 'three-way-match',\n    business_goal: 'Three-way match automation: PO vs receiving vs invoice',\n    generated_at: report.generated_at,\n    summary: report.summary,\n    purchase_orders: report.purchase_orders,\n    open_exceptions: report.open_exceptions,\n    inventory: report.inventory\n  };\n\n  console.log('[MVPDashboard] report served', {\n    purchaseOrders: response.summary?.purchase_order_count ?? 0,\n    paid: response.summary?.paid_count ?? 0,\n    exceptions: response.summary?.exception_count ?? 0\n  });\n\n  return [{ json: response }];\n} catch (error) {\n  console.error('[MVPDashboard] failed to build response', error);\n  throw error;\n}"
+      },
+      "id": "914b95b7-9512-428e-830c-c37c4dd93509",
+      "name": "Format MVP Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        320
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "GET MVP Dashboard": {
+      "main": [
+        [
+          {
+            "node": "Load MVP Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load MVP Report": {
+      "main": [
+        [
+          {
+            "node": "Format MVP Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "0afc922b-6561-4a90-8945-8c5f5ec2664b",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

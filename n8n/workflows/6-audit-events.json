@@ -1,0 +1,145 @@
+{
+  "id": "8113d652-f799-45be-9a8b-b679833cc585",
+  "name": "6 Audit events",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "7d116409-e18c-4fe7-a02f-d4508e0e71c9",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        220,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT *\nFROM supply_chain.claim_integration_outbox(\n    'n8n-outbox-dispatcher-' || to_char(clock_timestamp(), 'YYYYMMDDHH24MISS'),\n    10\n);",
+        "options": {}
+      },
+      "id": "12502579-61e7-4de7-a1cf-2112159b06e8",
+      "name": "Claim Pending Outbox",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        520,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const items = $input.all();\n  if (items.length === 0) {\n    console.log('[OutboxDispatcher] no pending outbox items');\n    return [];\n  }\n\n  console.log('[OutboxDispatcher] claimed outbox items', {\n    count: items.length,\n    eventTypes: items.map((item) => item.json.event_type)\n  });\n\n  return items.map((item) => ({\n    json: {\n      ...item.json,\n      dispatch_result: {\n        sink: 'local-audit-sink',\n        status: 'accepted',\n        dispatched_by: '6 Audit events',\n        dispatched_at: new Date().toISOString()\n      }\n    }\n  }));\n} catch (error) {\n  console.error('[OutboxDispatcher] failed to prepare dispatch results', error);\n  throw error;\n}"
+      },
+      "id": "db2f97de-72ad-4626-bbb6-a8c616555be1",
+      "name": "Prepare Dispatch Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT supply_chain.mark_integration_outbox_dispatched($1::uuid, $2::jsonb) AS dispatch_result;",
+        "options": {
+          "queryReplacement": "={{ [ $json.outbox_id, JSON.stringify($json.dispatch_result) ] }}"
+        }
+      },
+      "id": "c015f694-d265-4a94-a498-882a128a8bbd",
+      "name": "Mark Dispatched",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1120,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const results = $input.all().map((item) => item.json.dispatch_result);\n  console.log('[OutboxDispatcher] marked dispatched', { count: results.length, results });\n  return $input.all();\n} catch (error) {\n  console.error('[OutboxDispatcher] failed after marking dispatched', error);\n  throw error;\n}"
+      },
+      "id": "250c6cad-f487-4c72-b1ea-1f60a45e5cb4",
+      "name": "Log Dispatch Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        320
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Claim Pending Outbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Pending Outbox": {
+      "main": [
+        [
+          {
+            "node": "Prepare Dispatch Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Dispatch Result": {
+      "main": [
+        [
+          {
+            "node": "Mark Dispatched",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Dispatched": {
+      "main": [
+        [
+          {
+            "node": "Log Dispatch Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "7e9d8153-6cb6-4968-8b8f-073cc3b4962d",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

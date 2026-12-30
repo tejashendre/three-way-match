@@ -1,0 +1,204 @@
+{
+  "id": "56d507ff-9425-4867-82c2-0c3a64bba070",
+  "name": "4 Invoice match",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "ee42c74e-6274-4af1-b3bd-86844b4a1ac7",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        220,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "WITH selected_po AS (\n    SELECT po.id, po.po_number, po.currency\n    FROM supply_chain.purchase_orders po\n    WHERE po.status = 'GOODS_RECEIVED'\n      AND NOT EXISTS (\n          SELECT 1\n          FROM supply_chain.invoices i\n          WHERE i.purchase_order_id = po.id\n            AND i.status IN ('MATCHED', 'PAID')\n      )\n    ORDER BY po.created_at DESC\n    LIMIT 1\n)\nSELECT jsonb_build_object(\n    'invoice_number', 'INV-' || selected_po.po_number || '-' || to_char(clock_timestamp(), 'YYYYMMDDHH24MISS'),\n    'po_number', selected_po.po_number,\n    'invoice_date', current_date,\n    'currency', selected_po.currency,\n    'tax_amount', 0,\n    'shipping_amount', 0,\n    'subtotal_amount', (\n        SELECT sum(pli.quantity_received * pli.unit_price)\n        FROM supply_chain.po_line_items pli\n        WHERE pli.purchase_order_id = selected_po.id\n    ),\n    'total_amount', (\n        SELECT sum(pli.quantity_received * pli.unit_price)\n        FROM supply_chain.po_line_items pli\n        WHERE pli.purchase_order_id = selected_po.id\n    ),\n    'line_items', (\n        SELECT jsonb_agg(\n            jsonb_build_object(\n                'line_number', pli.line_number,\n                'sku', pli.sku_snapshot,\n                'item_name', pli.item_name_snapshot,\n                'quantity_invoiced', pli.quantity_received,\n                'unit_price', pli.unit_price\n            )\n            ORDER BY pli.line_number\n        )\n        FROM supply_chain.po_line_items pli\n        WHERE pli.purchase_order_id = selected_po.id\n    )\n) AS invoice_payload\nFROM selected_po;",
+        "options": {}
+      },
+      "id": "a9c174d0-ef3d-4d85-a1d0-cfc8f65b635b",
+      "name": "Build Invoice Payload",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        520,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const payload = $input.first()?.json?.invoice_payload;\n  if (!payload) {\n    console.log('[APOutboxFirst] no GOODS_RECEIVED PO found for invoice processing');\n    return [];\n  }\n\n  const invoice = typeof payload === 'string' ? JSON.parse(payload) : payload;\n  if (!invoice.invoice_number || !invoice.po_number || !Array.isArray(invoice.line_items) || invoice.line_items.length === 0) {\n    throw new Error(`Invalid invoice payload: ${JSON.stringify(invoice)}`);\n  }\n\n  console.log('[APOutboxFirst] prepared invoice payload', {\n    invoiceNumber: invoice.invoice_number,\n    poNumber: invoice.po_number,\n    totalAmount: invoice.total_amount,\n    lineCount: invoice.line_items.length\n  });\n\n  return [{ json: { invoice_payload: invoice } }];\n} catch (error) {\n  console.error('[APOutboxFirst] failed to validate invoice payload', error);\n  throw error;\n}"
+      },
+      "id": "7bf93704-b0e8-424f-8689-9b6b58ba5f11",
+      "name": "Validate Invoice Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT supply_chain.process_invoice_payload($1::jsonb) AS invoice_result;",
+        "options": {
+          "queryReplacement": "={{ [ JSON.stringify($json.invoice_payload) ] }}"
+        }
+      },
+      "id": "57c48ef5-a2a5-40f1-8b6b-b9e06624ff41",
+      "name": "Run Three Way Match",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1120,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const raw = $input.first()?.json?.invoice_result;\n  const result = typeof raw === 'string' ? JSON.parse(raw) : raw;\n  if (!result || typeof result !== 'object') {\n    throw new Error('Missing invoice_result from PostgreSQL');\n  }\n\n  console.log('[APOutboxFirst] three-way-match result', result);\n  if (result.status !== 'MATCHED') {\n    console.log('[APOutboxFirst] invoice routed to exception queue', {\n      invoiceNumber: result.invoice_number,\n      matchError: result.match_error\n    });\n    return [];\n  }\n\n  return [{ json: { invoice_id: result.invoice_id, invoice_number: result.invoice_number } }];\n} catch (error) {\n  console.error('[APOutboxFirst] failed to prepare payment enqueue', error);\n  throw error;\n}"
+      },
+      "id": "52f7bfe3-9a7b-4dac-a540-e5d21b285fd2",
+      "name": "Prepare Payment Enqueue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT supply_chain.enqueue_payment_dispatch($1::uuid, $2) AS enqueue_result;",
+        "options": {
+          "queryReplacement": "={{ [ $json.invoice_id, $execution.id ?? $workflow.id ] }}"
+        }
+      },
+      "id": "297e9b0a-ea43-4f72-8f0f-b043d97e8ac3",
+      "name": "Enqueue Payment Dispatch",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1720,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const results = $input.all().map((item) => {\n    const raw = item.json.enqueue_result;\n    return typeof raw === 'string' ? JSON.parse(raw) : raw;\n  });\n  console.log('[APOutboxFirst] enqueued payment dispatch work', { count: results.length, results });\n  return results.map((result) => ({ json: result }));\n} catch (error) {\n  console.error('[APOutboxFirst] failed after payment enqueue', error);\n  throw error;\n}"
+      },
+      "id": "48910b25-351d-4fbd-abfc-80146274f9f2",
+      "name": "Log Enqueue Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2020,
+        320
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build Invoice Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Invoice Payload": {
+      "main": [
+        [
+          {
+            "node": "Validate Invoice Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Invoice Payload": {
+      "main": [
+        [
+          {
+            "node": "Run Three Way Match",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Three Way Match": {
+      "main": [
+        [
+          {
+            "node": "Prepare Payment Enqueue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Payment Enqueue": {
+      "main": [
+        [
+          {
+            "node": "Enqueue Payment Dispatch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enqueue Payment Dispatch": {
+      "main": [
+        [
+          {
+            "node": "Log Enqueue Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "5f88bd5e-e436-4ccb-ac7a-7400b9a91e1d",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

@@ -1,0 +1,224 @@
+{
+  "id": "532e93b7-b9e8-484c-8833-e13a2e97dc7d",
+  "name": "5 Send payments",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "5f3d2947-835a-45ea-abd3-182d9b40fef9",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        220,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT *\nFROM supply_chain.claim_integration_outbox_by_destination(\n    'n8n-payment-dispatcher-' || to_char(clock_timestamp(), 'YYYYMMDDHH24MISS'),\n    'http.payment.gateway',\n    10\n);",
+        "options": {}
+      },
+      "id": "a97e6337-0689-43e3-9bdd-bae81f02e9602",
+      "name": "Claim Payment Outbox",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        520,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const items = $input.all();\n  if (items.length === 0) {\n    console.log('[PaymentOutbox] no payment dispatches pending');\n    return [];\n  }\n\n  return items.map((item) => {\n    const request = typeof item.json.request_payload === 'string'\n      ? JSON.parse(item.json.request_payload)\n      : item.json.request_payload;\n\n    if (!request?.url || !request?.body?.invoice_id || !request?.body?.payment_reference) {\n      throw new Error(`Invalid payment request payload for outbox ${item.json.outbox_id}`);\n    }\n\n    const body = {\n      ...request.body,\n      _outbox_id: item.json.outbox_id\n    };\n\n    console.log('[PaymentOutbox] prepared dispatch', {\n      outboxId: item.json.outbox_id,\n      invoiceNumber: body.invoice_number,\n      paymentReference: body.payment_reference,\n      url: request.url\n    });\n\n    return {\n      json: {\n        outbox_id: item.json.outbox_id,\n        domain_event_id: item.json.domain_event_id,\n        method: request.method ?? 'POST',\n        url: request.url,\n        headers: request.headers ?? {},\n        body\n      }\n    };\n  });\n} catch (error) {\n  console.error('[PaymentOutbox] failed to prepare HTTP dispatch', error);\n  throw error;\n}"
+      },
+      "id": "f7014798-9599-42c9-8795-6e436fa755ed",
+      "name": "Prepare Payment HTTP Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Project",
+              "value": "three-way-match"
+            },
+            {
+              "name": "X-Idempotency-Key",
+              "value": "={{ $json.headers['X-Idempotency-Key'] }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "4c4d08bc-b3e4-489c-8e7d-39f058df9613",
+      "name": "POST Payment Gateway",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1120,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check every reply, not only the first: one run can send several payments.\nreturn $input.all().map(({ json: response }) => {\n  if (response.status !== 'accepted' || !response.outbox_id || !response.invoice_id || !response.payment_reference) {\n    throw new Error(`Payment gateway did not accept dispatch: ${JSON.stringify(response)}`);\n  }\n  return {\n    json: {\n      outbox_id: response.outbox_id,\n      invoice_id: response.invoice_id,\n      payment_reference: response.payment_reference,\n      gateway_payload: { ...response, dispatcher: '5 Send payments', dispatched_at: new Date().toISOString() }\n    }\n  };\n});"
+      },
+      "id": "50c5af02-04a1-4945-9636-bac6a2b9040d",
+      "name": "Validate Payment Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT supply_chain.complete_payment_outbox_dispatch($1::uuid, $2::uuid, $3, $4::jsonb) AS completion_result;",
+        "options": {
+          "queryReplacement": "={{ [ $json.outbox_id, $json.invoice_id, $json.payment_reference, JSON.stringify($json.gateway_payload) ] }}"
+        }
+      },
+      "id": "55a1e068-5451-4169-84b3-64fab4f03571",
+      "name": "Complete Payment Dispatch",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1720,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const results = $input.all().map((item) => item.json.completion_result);\n  console.log('[PaymentOutbox] completed payment outbox dispatch', { count: results.length, results });\n  return $input.all();\n} catch (error) {\n  console.error('[PaymentOutbox] failed after payment completion', error);\n  throw error;\n}"
+      },
+      "id": "b65a203d-36e5-46f9-8e33-869e877b7838",
+      "name": "Log Payment Dispatch Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2020,
+        320
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Claim Payment Outbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Payment Outbox": {
+      "main": [
+        [
+          {
+            "node": "Prepare Payment HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Payment HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "POST Payment Gateway",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Payment Gateway": {
+      "main": [
+        [
+          {
+            "node": "Validate Payment Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Payment Response": {
+      "main": [
+        [
+          {
+            "node": "Complete Payment Dispatch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete Payment Dispatch": {
+      "main": [
+        [
+          {
+            "node": "Log Payment Dispatch Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "c5f2e258-1c85-4e25-9311-fd689af912fe",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

@@ -1,0 +1,224 @@
+{
+  "id": "d0c9e47d-bc4a-4b19-b045-c024cb0818d8",
+  "name": "2 Send purchase orders",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "ef046fb8-0447-4fbf-b6af-1ef5142ac345",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        220,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT *\nFROM supply_chain.claim_integration_outbox_by_destination(\n    'n8n-vendor-po-dispatcher-' || to_char(clock_timestamp(), 'YYYYMMDDHH24MISS'),\n    'http.vendor.purchase_order',\n    10\n);",
+        "options": {}
+      },
+      "id": "497417d4-47d7-4c91-8c18-9a73ce2b6751",
+      "name": "Claim Vendor PO Outbox",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        520,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const items = $input.all();\n  if (items.length === 0) {\n    console.log('[VendorPOOutbox] no vendor purchase orders to dispatch');\n    return [];\n  }\n\n  return items.map((item) => {\n    const request = typeof item.json.request_payload === 'string'\n      ? JSON.parse(item.json.request_payload)\n      : item.json.request_payload;\n\n    if (!request?.url || !request?.body) {\n      throw new Error(`Invalid HTTP request payload for outbox ${item.json.outbox_id}`);\n    }\n\n    const body = {\n      ...request.body,\n      _outbox_id: item.json.outbox_id\n    };\n\n    console.log('[VendorPOOutbox] prepared dispatch', {\n      outboxId: item.json.outbox_id,\n      poNumber: body.po_number,\n      url: request.url\n    });\n\n    return {\n      json: {\n        outbox_id: item.json.outbox_id,\n        domain_event_id: item.json.domain_event_id,\n        method: request.method ?? 'POST',\n        url: request.url,\n        headers: request.headers ?? {},\n        body\n      }\n    };\n  });\n} catch (error) {\n  console.error('[VendorPOOutbox] failed to prepare HTTP dispatch', error);\n  throw error;\n}"
+      },
+      "id": "7e401aad-2517-418d-b62c-4aa34883fd41",
+      "name": "Prepare Vendor HTTP Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Project",
+              "value": "three-way-match"
+            },
+            {
+              "name": "X-Idempotency-Key",
+              "value": "={{ $json.headers['X-Idempotency-Key'] }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "ba639c70-981b-4fee-9889-b88dc1e12bbc",
+      "name": "POST Vendor Purchase Order",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1120,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check every reply, not only the first: one run can send several purchase orders.\nreturn $input.all().map(({ json: response }) => {\n  if (response.status !== 'accepted' || !response.outbox_id) {\n    throw new Error(`Vendor did not accept PO dispatch: ${JSON.stringify(response)}`);\n  }\n  return {\n    json: {\n      outbox_id: response.outbox_id,\n      dispatch_response: { ...response, dispatcher: '2 Send purchase orders', dispatched_at: new Date().toISOString() }\n    }\n  };\n});"
+      },
+      "id": "7e644ea3-02e9-4cb3-a90a-2f1885f7603f",
+      "name": "Validate Vendor Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT supply_chain.mark_integration_outbox_dispatched($1::uuid, $2::jsonb) AS dispatch_result;",
+        "options": {
+          "queryReplacement": "={{ [ $json.outbox_id, JSON.stringify($json.dispatch_response) ] }}"
+        }
+      },
+      "id": "f77ca3ad-23b6-4644-825f-0762999a6171",
+      "name": "Mark Vendor Outbox Dispatched",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1720,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "3b36b48a-60a3-4860-9f4e-5f0448c0f42f",
+          "name": "Supply Chain Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const results = $input.all().map((item) => item.json.dispatch_result);\n  console.log('[VendorPOOutbox] marked vendor outbox dispatched', { count: results.length, results });\n  return $input.all();\n} catch (error) {\n  console.error('[VendorPOOutbox] failed after dispatch completion', error);\n  throw error;\n}"
+      },
+      "id": "fbdce233-3033-4c63-9bb9-b7ea94eb4485",
+      "name": "Log Vendor Dispatch Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2020,
+        320
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Claim Vendor PO Outbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Vendor PO Outbox": {
+      "main": [
+        [
+          {
+            "node": "Prepare Vendor HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Vendor HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "POST Vendor Purchase Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Vendor Purchase Order": {
+      "main": [
+        [
+          {
+            "node": "Validate Vendor Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Vendor Response": {
+      "main": [
+        [
+          {
+            "node": "Mark Vendor Outbox Dispatched",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Vendor Outbox Dispatched": {
+      "main": [
+        [
+          {
+            "node": "Log Vendor Dispatch Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "eb1d3b36-397b-4bf8-8c66-32e9f1e7459d",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

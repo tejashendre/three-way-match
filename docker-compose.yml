@@ -1,0 +1,100 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: three-way-match-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres_change_me}
+      POSTGRES_DB: postgres
+      TZ: ${TZ:-Europe/Berlin}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./db/migrations/002_phase2_procurement.sql:/docker-entrypoint-initdb.d/02-phase2-procurement.sql:ro
+      - ./db/migrations/003_phase3_receiving.sql:/docker-entrypoint-initdb.d/03-phase3-receiving.sql:ro
+      - ./db/migrations/004_phase4_accounts_payable.sql:/docker-entrypoint-initdb.d/04-phase4-accounts-payable.sql:ro
+      - ./db/migrations/005_phase5_event_outbox.sql:/docker-entrypoint-initdb.d/05-phase5-event-outbox.sql:ro
+      - ./db/migrations/006_phase6_http_outbox_dispatch.sql:/docker-entrypoint-initdb.d/06-phase6-http-outbox-dispatch.sql:ro
+      - ./db/migrations/007_mvp_reporting.sql:/docker-entrypoint-initdb.d/07-mvp-reporting.sql:ro
+      - ./db/seed_phase2.sql:/docker-entrypoint-initdb.d/08-seed-phase2.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend
+
+  n8n:
+    image: ${N8N_IMAGE:-n8nio/n8n:2.22.6}
+    container_name: three-way-match-n8n
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: n8n_app
+      DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD:-n8n_password_change_me}
+      GENERIC_TIMEZONE: ${TZ:-Europe/Berlin}
+      TZ: ${TZ:-Europe/Berlin}
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      WEBHOOK_URL: ${WEBHOOK_URL:-http://localhost:5679/}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-replace_with_32_plus_random_chars}
+      N8N_RUNNERS_MODE: external
+      N8N_RUNNERS_BROKER_LISTEN_ADDRESS: 0.0.0.0
+      N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN:-local_runner_token_change_me}
+      N8N_NATIVE_PYTHON_RUNNER: "true"
+      N8N_SECURE_COOKIE: ${N8N_SECURE_COOKIE:-false}
+    ports:
+      - "127.0.0.1:${N8N_PORT:-5679}:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n:/import:ro
+    networks:
+      - backend
+
+  task-runners:
+    image: ${N8N_RUNNERS_IMAGE:-n8nio/runners:2.22.6}
+    container_name: three-way-match-task-runners
+    restart: unless-stopped
+    depends_on:
+      n8n:
+        condition: service_started
+    environment:
+      N8N_RUNNERS_TASK_BROKER_URI: http://n8n:5679
+      N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN:-local_runner_token_change_me}
+      N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT: ${N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT:-15}
+      TZ: ${TZ:-Europe/Berlin}
+    networks:
+      - backend
+
+  mock-vendor:
+    image: python:3.12-alpine
+    container_name: three-way-match-mock-vendor
+    restart: unless-stopped
+    command: ["python", "/app/server.py"]
+    ports:
+      - "127.0.0.1:${MOCK_VENDOR_PORT:-8088}:8080"
+    volumes:
+      - ./mock-vendor:/app:ro
+      - mock_vendor_data:/data
+    networks:
+      - backend
+
+networks:
+  backend:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  n8n_data:
+  mock_vendor_data:
